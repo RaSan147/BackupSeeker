@@ -44,6 +44,7 @@ from ..ui_shared import confirm_restore, ensure_plugin_restore_inputs, offer_plu
 from .helpers import (
 	_install_read_only_table,
 	apply_combo_ui_view,
+	backup_file_datetime,
 	ui_view_mode_from_combo_text,
 )
 from ..fluent_window import resolve_plugin_for_profile, toast_parent
@@ -66,7 +67,9 @@ class RestoreBackupDialog(QDialog):
         self.setObjectName("restoreBackupDialog")
         self.setStyleSheet(self._theme_styles.restore_backup_dialog_stylesheet("restoreBackupDialog"))
         self.setWindowTitle(f"Restore — {self._disp}")
-        self.setFixedSize(700, 500)
+        self.setMinimumSize(760, 480)
+        self.resize(960, 560)
+        self.setSizeGripEnabled(True)
         self._setup_ui()
         self._load_backups()
         
@@ -103,12 +106,18 @@ class RestoreBackupDialog(QDialog):
         h.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        h.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        h.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        h.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        h.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
+        h.setStretchLastSection(False)
+        self.backups_table.setColumnWidth(4, 260)
+        self.backups_table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.backups_table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.backups_table.setWordWrap(False)
+        self.backups_table.verticalHeader().hide()
         self.backups_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.backups_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.backups_table.doubleClicked.connect(self._restore_selected)
-        self.backups_table.setAlternatingRowColors(True)
+        self.backups_table.setAlternatingRowColors(False)
         styles.apply_dialog_table_style(self.backups_table)
         _install_read_only_table(self.backups_table)
         
@@ -160,6 +169,10 @@ class RestoreBackupDialog(QDialog):
         self.backups_table.itemSelectionChanged.connect(self._on_selection_changed)
         self.backups_card_list.itemSelectionChanged.connect(self._on_selection_changed)
         
+    @staticmethod
+    def _backup_time(path: Path) -> datetime:
+        return backup_file_datetime(path)
+
     def _load_backups(self):
         """Load all backups for the profile."""
         self.backups_table.setRowCount(0)
@@ -181,8 +194,8 @@ class RestoreBackupDialog(QDialog):
             for backup_path in safety_dir.glob("*.zip"):
                 backups.append((backup_path, "Safety"))
                 
-        # Sort by modification time (newest first)
-        backups.sort(key=lambda x: x[0].stat().st_mtime, reverse=True)
+        # Sort by real backup time (newest first)
+        backups.sort(key=lambda x: self._backup_time(x[0]), reverse=True)
         
         # Determine which view is active
         mode = self.view_toggle.currentText()
@@ -191,8 +204,7 @@ class RestoreBackupDialog(QDialog):
         for backup_path, backup_type in backups:
             # Prepare common data
             type_icon = "🛡️ Safety" if backup_type == "Safety" else "💾 Regular"
-            mtime = backup_path.stat().st_mtime
-            date_str = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
+            date_str = self._backup_time(backup_path).strftime("%Y-%m-%d %H:%M")
             size_bytes = backup_path.stat().st_size
             if size_bytes < 1024 * 1024:
                 size_str = f"{size_bytes/1024:.1f} KB"

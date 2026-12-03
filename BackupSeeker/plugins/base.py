@@ -320,6 +320,16 @@ class GamePlugin(ABC):
 				continue
 		return False
 
+	@classmethod
+	def clear_detection_caches(cls) -> None:
+		"""Drop memoized install-path lookups so a refresh re-scans the system."""
+		for klass in GamePlugin.__mro__[:1]:
+			for attr in vars(klass).values():
+				fn = getattr(attr, "__func__", attr)
+				clear = getattr(fn, "cache_clear", None)
+				if callable(clear):
+					clear()
+
 	@staticmethod
 	def _registry_hive(hkey_str: str):
 		if winreg is None:
@@ -426,8 +436,30 @@ class GamePlugin(ABC):
 
 	@staticmethod
 	def get_codex_path(app_id: str) -> str:
-		"""Generate CODEX save path for a game given its Steam AppID."""
-		return f"%PUBLIC%/Documents/Steam/CODEX/{app_id}/remote"
+		"""CODEX per-app root folder; it already contains ``remote``."""
+		return f"%PUBLIC%/Documents/Steam/CODEX/{app_id}"
+
+	@staticmethod
+	def collapse_nested_paths(paths: list[str]) -> list[str]:
+		"""Drop duplicates and any path lying inside another listed path.
+
+		The enclosing (parent) path already covers its children, so backing up
+		both would store the same files twice. Order of survivors is preserved.
+		"""
+		def key(p: str) -> tuple[str, ...]:
+			return tuple(seg for seg in p.replace("\\", "/").lower().split("/") if seg)
+
+		keyed = [(p, key(p)) for p in paths if p]
+		out: list[str] = []
+		seen: set[tuple[str, ...]] = set()
+		for p, k in keyed:
+			if k in seen:
+				continue
+			if any(len(o) < len(k) and k[:len(o)] == o for _, o in keyed):
+				continue
+			seen.add(k)
+			out.append(p)
+		return out
 
 	@staticmethod
 	def get_tenoke_path(app_id: str) -> str:
@@ -744,9 +776,7 @@ class GamePlugin(ABC):
 		paths: list[str] = []
 		paths.extend(cls.get_steam_userdata_paths(app_id, subfolder))
 		paths.append(cls.get_codex_path(app_id))
-		paths.append(cls.get_codex_path(app_id).replace("/remote", ""))
 		paths.append(cls.get_tenoke_path(app_id))
-		paths.append(f"{cls.get_tenoke_path(app_id)}/remote")
 		paths.append(cls.get_goldberg_path(app_id, subfolder))
 		paths.append(cls.get_goldberg_path(app_id, ""))
 		paths.append(cls.get_gse_path(app_id))
@@ -760,7 +790,7 @@ class GamePlugin(ABC):
 		paths.extend(cls.get_nemirtingas_paths(app_id))
 		paths.append(cls.get_smart_steam_emu_path(app_id))
 		paths.append(cls.get_onlinefix_path(app_id))
-		return paths
+		return cls.collapse_nested_paths(paths)
 
 	@classmethod
 	def get_named_steam_emulator_sources(cls, app_id: str, subfolder: str = "remote") -> list[dict[str, Any]]:
@@ -786,12 +816,11 @@ class GamePlugin(ABC):
 		})
 
 		# 2. CODEX / DODI Repack
-		codex_root = cls.get_codex_path(app_id).replace("/remote", "")
 		sources.append({
 			"id": "codex_dodi",
 			"label": "CODEX / DODI Repack",
 			"kind": SAVE_KIND_DIRECTORY,
-			"paths": [cls.get_codex_path(app_id), codex_root],
+			"paths": [cls.get_codex_path(app_id)],
 		})
 
 		# 3. TENOKE Repack
@@ -799,7 +828,7 @@ class GamePlugin(ABC):
 			"id": "tenoke",
 			"label": "TENOKE Repack",
 			"kind": SAVE_KIND_DIRECTORY,
-			"paths": [cls.get_tenoke_path(app_id), f"{cls.get_tenoke_path(app_id)}/remote"],
+			"paths": [cls.get_tenoke_path(app_id)],
 		})
 
 		# 4. Goldberg Steam Emulator
@@ -888,6 +917,8 @@ class GamePlugin(ABC):
 			"paths": [cls.get_onlinefix_path(app_id)],
 		})
 
+		for src in sources:
+			src["paths"] = cls.collapse_nested_paths(list(src["paths"]))
 		return sources
 
 	@classmethod

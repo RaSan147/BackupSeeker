@@ -218,7 +218,7 @@ class VerifySaveDialog(QDialog):
         footer_layout.addStretch()
 
         self.refresh_btn = PushButton(FIF.SYNC, "Refresh", self)
-        self.refresh_btn.clicked.connect(self._load_report)
+        self.refresh_btn.clicked.connect(lambda *_: self._load_report(refresh=True))
         footer_layout.addWidget(self.refresh_btn)
 
         self.open_first_btn = PushButton(FIF.FOLDER, "Open Save Folder", self)
@@ -306,8 +306,15 @@ class VerifySaveDialog(QDialog):
             elif item.layout():
                 self._clear_sub_layout(item.layout())
 
-    def _load_report(self):
+    def _load_report(self, *_args, refresh: bool = False):
         """Fetch and render the latest verification report."""
+        if refresh:
+            try:
+                from ..plugins.base import GamePlugin
+
+                GamePlugin.clear_detection_caches()
+            except Exception:
+                pass
         try:
             self._report = verify_save_locations_report(self.profile, self.plugin)
         except Exception as ex:

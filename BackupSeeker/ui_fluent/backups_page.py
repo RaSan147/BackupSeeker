@@ -55,8 +55,9 @@ from ..ui_shared import (
 	open_path_in_explorer,
 )
 from .helpers import (
-	_install_read_only_table,
-	_make_transparent_widget,
+    _install_read_only_table,
+    backup_file_datetime,
+    _make_transparent_widget,
 	_profile_display_name,
 	_profile_kind_prefix,
 	apply_combo_ui_view,
@@ -229,7 +230,7 @@ class ModernBackupsInterface(QWidget):
                     "path_obj": f,
                     "type": "💾 Regular",
                     "type_rank": 0,
-                    "timestamp": f.stat().st_mtime,
+                    "timestamp": backup_file_datetime(f).timestamp(),
                     "bytes": f.stat().st_size,
                     "filename": f.name,
                 })
@@ -239,7 +240,7 @@ class ModernBackupsInterface(QWidget):
                     "path_obj": f,
                     "type": "🛡️ Safety",
                     "type_rank": 1,
-                    "timestamp": f.stat().st_mtime,
+                    "timestamp": backup_file_datetime(f).timestamp(),
                     "bytes": f.stat().st_size,
                     "filename": f.name,
                 })

@@ -184,9 +184,34 @@ def last_backup_label(
 	files = list(bdir.glob("*.zip"))
 	if not files:
 		return f"{prefix}Never"
-	latest = max(files, key=lambda f: f.stat().st_mtime)
-	stamp = datetime.fromtimestamp(latest.stat().st_mtime).strftime(date_fmt)
+	stamp = max(backup_file_datetime(f) for f in files).strftime(date_fmt)
 	return f"{prefix}{stamp}"
+
+
+def backup_file_datetime(path) -> datetime:
+	"""Real backup time: filename stamp, else archive metadata created_at, else file mtime."""
+	import re
+	from pathlib import Path
+
+	path = Path(path)
+	m = re.search(r"(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})", path.name)
+	if m:
+		try:
+			return datetime.strptime(
+				f"{m.group(1)} {m.group(2)}:{m.group(3)}:{m.group(4)}", "%Y-%m-%d %H:%M:%S"
+			)
+		except ValueError:
+			pass
+	try:
+		from ..core import cached_archive_metadata
+
+		meta = cached_archive_metadata(path)
+		ca = getattr(meta, "created_at", None) if meta else None
+		if ca:
+			return datetime.fromisoformat(str(ca)).replace(tzinfo=None)
+	except Exception:
+		pass
+	return datetime.fromtimestamp(path.stat().st_mtime)
 
 
 def combo_label_for_ui_view(mode: str | None) -> str:

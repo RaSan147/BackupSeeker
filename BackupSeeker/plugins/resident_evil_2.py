@@ -79,7 +79,7 @@ class ResidentEvil2Plugin(GamePlugin):
 				"id": "tenoke",
 				"label": "TENOKE Repack",
 				"kind": SAVE_KIND_DIRECTORY,
-				"paths": [self.get_tenoke_path(_STEAM_APP_ID), f"{self.get_tenoke_path(_STEAM_APP_ID)}/remote"],
+				"paths": [self.get_tenoke_path(_STEAM_APP_ID)],
 			},
 			{
 				"id": "goldberg_emu",
@@ -111,7 +111,7 @@ class ResidentEvil2Plugin(GamePlugin):
 	def extra_readme_lines(self) -> list[str]:
 		return [
 			"Hydra/GSE: %APPDATA%/GSE Saves/883710 (includes remote/win64_save)",
-			"CODEX/DODI: %PUBLIC%/Documents/Steam/CODEX/883710/remote",
+			"CODEX/DODI: %PUBLIC%/Documents/Steam/CODEX/883710",
 			"Goldberg: %APPDATA%/Goldberg SteamEmu Saves/883710/remote",
 			"Steam: userdata/<id>/883710/remote/win64_save - pin at steam_userdata when prompted.",
 		]

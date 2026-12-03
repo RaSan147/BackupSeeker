@@ -67,6 +67,7 @@ from ..ui_shared import (
 )
 from .helpers import (
 	_install_read_only_table,
+	backup_file_datetime,
 	format_verify_report_text,
 )
 from .poster_refresh import PosterRefreshCoordinator
@@ -699,7 +700,7 @@ class ModernGameProfileInterface(SingleDirectionScrollArea):
 					self._backup_rows.append({
 						"path_obj": f,
 						"type": "Regular",
-						"timestamp": st.st_mtime,
+						"timestamp": backup_file_datetime(f).timestamp(),
 						"bytes": st.st_size,
 						"filename": f.name,
 					})
@@ -713,7 +714,7 @@ class ModernGameProfileInterface(SingleDirectionScrollArea):
 					self._backup_rows.append({
 						"path_obj": f,
 						"type": "Safety Checkpoint",
-						"timestamp": st.st_mtime,
+						"timestamp": backup_file_datetime(f).timestamp(),
 						"bytes": st.st_size,
 						"filename": f.name,
 					})

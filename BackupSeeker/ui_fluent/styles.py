@@ -258,6 +258,10 @@ class AdaptiveThemeStyles:
             f" TableWidget::item:alternate {{"
             f"background-color: {t['table_alt_bg']};"
             "}"
+            f" TableWidget::item:alternate:selected, TableWidget::item:selected:alternate {{"
+            f"background-color: {t['table_selection_bg']};"
+            f"color: {t['table_selection_text']};"
+            "}"
         )
 
     def apply_table_style(self, table: TableWidget) -> None:
