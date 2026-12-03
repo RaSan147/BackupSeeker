@@ -6,6 +6,7 @@ except Exception:  # pragma: no cover - non-Windows environments
 	winreg = None
 
 import os
+import string
 from functools import lru_cache
 import inspect
 import logging
@@ -991,22 +992,9 @@ class GamePlugin(ABC):
 		if results:
 			return results
 
-		# Shallow check on mounted drive roots (depth 1 and 2 only)
-		drives: list[str] = ["C:/", "D:/", "E:/", "F:/", "G:/"]
-		if platform.system().lower() == "windows":
-			try:
-				import string
-				from ctypes import windll  # type: ignore[attr-defined]
-				bitmask = windll.kernel32.GetLogicalDrives()
-				detected_drives = []
-				for letter in string.ascii_uppercase:
-					if bitmask & 1:
-						detected_drives.append(f"{letter}:/")
-					bitmask >>= 1
-				if detected_drives:
-					drives = detected_drives
-			except Exception:
-				pass
+		# Shallow check on all drive letters A–Z (depth 1 and 2 only).
+		# Missing / inaccessible letters are skipped by the exists() check below.
+		drives = [f"{letter}:/" for letter in string.ascii_uppercase]
 
 		for d in drives:
 			drive_path = Path(d)
