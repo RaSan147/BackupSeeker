@@ -1403,6 +1403,123 @@ def _unique_expand_roots(locs: list[tuple[str, str]]) -> list[Path]:
 	return out
 
 
+def _compute_wrapper_dir_transform(
+	dest_root: Path,
+	archive_rel_paths: list[str],
+) -> tuple[str | None, str | None]:
+	"""Detect account/profile wrapper folder differences between archive and ``dest_root``.
+
+	Returns ``(strip_prefix, add_prefix)`` without relying on platform-specific ID formats:
+	- Flat archive -> wrapped dest (e.g. ``Slots/...`` -> ``<AccountID>/Slots/...``): ``(None, dest_wrapper)``
+	- Wrapped archive -> differently wrapped dest (e.g. ``<ID1>/Slots/...`` -> ``<ID2>/Slots/...``): ``(arch_wrapper, dest_wrapper)``
+	- Wrapped archive -> flat dest (e.g. ``<ID1>/Slots/...`` -> ``Slots/...``): ``(arch_wrapper, None)``
+	"""
+	if not archive_rel_paths or not dest_root.exists() or not dest_root.is_dir():
+		return (None, None)
+
+	try:
+		dest_children = list(dest_root.iterdir())
+	except OSError:
+		return (None, None)
+	if not dest_children:
+		return (None, None)
+
+	dest_names = {c.name for c in dest_children}
+	dest_dirs = [c for c in dest_children if c.is_dir()]
+
+	arch_top_names = {p.split("/", 1)[0] for p in archive_rel_paths}
+
+	# If dest_root already shares any top-level entry with the archive, layouts already align.
+	if dest_names & arch_top_names:
+		return (None, None)
+
+	def _dir_entries(d: Path) -> set[str]:
+		try:
+			return {c.name for c in d.iterdir()}
+		except OSError:
+			return set()
+
+	def _find_matching_subdir(expected_inner_names: set[str]) -> str | None:
+		matched: list[tuple[float, str]] = []
+		for d in dest_dirs:
+			if _dir_entries(d) & expected_inner_names:
+				try:
+					mtime = d.stat().st_mtime
+				except OSError:
+					mtime = 0.0
+				matched.append((mtime, d.name))
+		if matched:
+			matched.sort(key=lambda x: x[0], reverse=True)
+			return matched[0][1]
+		return None
+
+	# 1. Flat archive -> wrapped dest (e.g. dest/<AccountID>/ contains Slots/)
+	dest_wrapper = _find_matching_subdir(arch_top_names)
+	if dest_wrapper is not None:
+		return (None, dest_wrapper)
+
+	# 2. Wrapped archive (all paths share a single top-level directory, e.g. <ID1>/Slots/...)
+	all_have_subpath = all("/" in p for p in archive_rel_paths)
+	arch_wrapper: str | None = None
+	if all_have_subpath and len(arch_top_names) == 1:
+		arch_wrapper = next(iter(arch_top_names))
+		arch_inner_names = {p.split("/", 2)[1] for p in archive_rel_paths}
+
+		# 2a. Wrapped archive -> flat dest (dest directly contains inner entries like Slots/)
+		if dest_names & arch_inner_names:
+			return (arch_wrapper, None)
+
+		# 2b. Wrapped archive -> differently wrapped dest
+		dest_wrapper = _find_matching_subdir(arch_inner_names)
+		if dest_wrapper is not None and dest_wrapper != arch_wrapper:
+			return (arch_wrapper, dest_wrapper)
+
+	# 3. Single empty directory fallback (e.g. game was just launched and created empty <AccountID>/)
+	if len(dest_children) == 1 and len(dest_dirs) == 1 and not _dir_entries(dest_dirs[0]):
+		empty_dir = dest_dirs[0].name
+		if arch_wrapper is not None and empty_dir != arch_wrapper:
+			return (arch_wrapper, empty_dir)
+		return (None, empty_dir)
+
+	return (None, None)
+
+
+def _expand_candidate_roots(contracted: str) -> list[Path]:
+	try:
+		if PathUtils.has_wildcard(contracted):
+			return PathUtils.expand_wildcards(contracted)
+		return [PathUtils.expand(contracted)]
+	except Exception:
+		return []
+
+
+def _pick_existing_dir(contracted_paths: list[str]) -> Path | None:
+	"""Return the best existing directory from candidate paths, preferring non-empty ones."""
+	existing: list[Path] = []
+	seen: set[str] = set()
+	for contracted in contracted_paths:
+		for p in _expand_candidate_roots(contracted):
+			try:
+				p_res = p.resolve()
+			except Exception:
+				p_res = p
+			key = str(p_res)
+			if key in seen:
+				continue
+			seen.add(key)
+			if p_res.exists() and p_res.is_dir():
+				existing.append(p_res)
+	if not existing:
+		return None
+	for p in existing:
+		try:
+			if any(p.iterdir()):
+				return p
+		except OSError:
+			continue
+	return existing[0]
+
+
 def run_restore(
 	profile: GameProfile,
 	config: ConfigManager,
@@ -1448,17 +1565,82 @@ def run_restore(
 				(profile.plugin_id or "").strip(),
 			)
 
-	map_sk_to_contracted: dict[str, str] = {}
+	candidates_by_sk: dict[str, list[str]] = {}
+	all_contracted: list[str] = []
 	for logical_key, contracted in locs:
-		map_sk_to_contracted[zip_sanitized_key(logical_key, plugin)] = contracted
+		sk_key = zip_sanitized_key(logical_key, plugin)
+		candidates_by_sk.setdefault(sk_key, []).append(contracted)
+		all_contracted.append(contracted)
 
 	# Fallback from bundle manifest roots if some key isn't in current profile
 	for r in raw.get("roots", []):
 		if isinstance(r, dict):
 			sk_entry = r.get("sanitized_key")
 			cp_entry = r.get("contracted_save_path")
-			if sk_entry and cp_entry and sk_entry not in map_sk_to_contracted:
-				map_sk_to_contracted[sk_entry] = cp_entry
+			if sk_entry and cp_entry and sk_entry not in candidates_by_sk:
+				candidates_by_sk.setdefault(sk_entry, []).append(cp_entry)
+
+	# Inspect archive keys and relative paths before modifying anything on disk
+	archive_keys: list[str] = []
+	seen_archive_keys: set[str] = set()
+	archive_rels_by_sk: dict[str, list[str]] = {}
+	with zipfile.ZipFile(backup_file, "r") as zf:
+		for info in zf.infolist():
+			name = info.filename
+			if not name or name.endswith("/"):
+				continue
+			n = name.replace("\\", "/")
+			if n.startswith("_backupseeker/"):
+				continue
+			parts = n.split("/", 1)
+			if len(parts) < 2:
+				continue
+			sk, rest = parts[0], parts[1]
+			if not is_safe_zip_member_rest(rest):
+				continue
+			if sk not in seen_archive_keys:
+				seen_archive_keys.add(sk)
+				archive_keys.append(sk)
+			archive_rels_by_sk.setdefault(sk, []).append(rest)
+
+	# Cross-repacker migration candidates must NOT include keys already present in the archive,
+	# because keys present in the same archive are distinct components (e.g. saves vs achievements).
+	migration_candidates: list[str] = [
+		contracted
+		for logical_key, contracted in locs
+		if zip_sanitized_key(logical_key, plugin) not in seen_archive_keys
+	]
+
+	is_manual_single_root = (
+		not (profile.plugin_id or "").strip()
+		and len(locs) == 1
+		and not PathUtils.has_wildcard(locs[0][1])
+	)
+
+	# Resolve each archive key to an existing destination directory on disk.
+	# Never create folders for every possible repacker/candidate path.
+	resolved_dest_by_sk: dict[str, Path] = {}
+	steam_id_transform_by_sk: dict[str, tuple[str | None, str | None]] = {}
+	for sk in archive_keys:
+		dest = _pick_existing_dir(candidates_by_sk.get(sk, []))
+		if dest is None:
+			# Cross-repacker migration: target whichever save folder actually exists for this game.
+			dest = _pick_existing_dir(migration_candidates)
+		if dest is None:
+			if is_manual_single_root:
+				dest = PathUtils.expand(locs[0][1])
+			else:
+				game_label = profile.resolved_name(plugin)
+				raise FileNotFoundError(
+					f"No existing save data folder was found for {game_label}. "
+					"Please launch the game and create a save (or reach the first auto-save) "
+					"so its save folder is generated, then try restoring again."
+				)
+		resolved_dest_by_sk[sk] = dest
+		steam_id_transform_by_sk[sk] = _compute_wrapper_dir_transform(
+			dest,
+			archive_rels_by_sk.get(sk, []),
+		)
 
 	bmf = _archive_ns.constants.BUNDLE_FORMAT_VERSION
 	ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -1476,7 +1658,13 @@ def run_restore(
 		},
 	)
 
-	for dest in _unique_expand_roots(locs):
+	# Only prepare (and optionally clear) the actual resolved destination directories.
+	prepared_dests: set[str] = set()
+	for dest in resolved_dest_by_sk.values():
+		dest_key = str(dest)
+		if dest_key in prepared_dests:
+			continue
+		prepared_dests.add(dest_key)
 		try:
 			if clear_first and dest.exists():
 				shutil.rmtree(dest)
@@ -1499,25 +1687,20 @@ def run_restore(
 			if not is_safe_zip_member_rest(rest):
 				logging.warning("Skipping unsafe archive path in %s: %s", backup_file, name)
 				continue
-			contracted = map_sk_to_contracted.get(sk)
-			if not contracted and len(locs) == 1:
-				contracted = locs[0][1]
-			if not contracted:
+			dest_root = resolved_dest_by_sk.get(sk)
+			if dest_root is None:
 				continue
 			if info.file_size > MAX_RESTORE_ENTRY_UNCOMPRESSED_BYTES:
 				raise RuntimeError(
 					f"Refusing to extract oversized entry ({info.file_size} bytes): {name!r}"
 				)
-			if PathUtils.has_wildcard(contracted):
-				resolved_roots = PathUtils.expand_wildcards(contracted)
-				if resolved_roots:
-					dest_root = resolved_roots[0]
-				else:
-					safe_contracted = contracted.replace("*", "default").replace("?", "1")
-					dest_root = PathUtils.expand(safe_contracted)
-			else:
-				dest_root = PathUtils.expand(contracted)
-			out_path = dest_root / rest.replace("/", os.sep)
+			strip_prefix, add_prefix = steam_id_transform_by_sk.get(sk, (None, None))
+			target_rest = rest
+			if strip_prefix and target_rest.startswith(f"{strip_prefix}/"):
+				target_rest = target_rest[len(strip_prefix) + 1 :]
+			if add_prefix:
+				target_rest = f"{add_prefix}/{target_rest}"
+			out_path = dest_root / target_rest.replace("/", os.sep)
 			out_path.parent.mkdir(parents=True, exist_ok=True)
 			with zf.open(info) as src, open(out_path, "wb") as dst:
 				shutil.copyfileobj(src, dst)

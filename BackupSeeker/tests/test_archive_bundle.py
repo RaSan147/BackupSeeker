@@ -263,6 +263,129 @@ class TestBundleFormat1(unittest.TestCase):
 			self.assertEqual(meta3.profile_id, "updated_cached_test")
 			self.assertIsNot(meta1, meta3)
 
+	def test_restore_targets_only_existing_dir_and_migrates(self) -> None:
+		from BackupSeeker.core import ConfigManager, GameProfile, run_backup, run_restore
+		from BackupSeeker.plugins.base import GamePlugin
+
+		with tempfile.TemporaryDirectory() as td:
+			base = Path(td)
+			repack_a = base / "repack_a"
+			repack_b = base / "repack_b"
+			repack_c = base / "repack_c"
+			repack_a.mkdir(parents=True)
+			(repack_a / "slot1.sav").write_text("from_a")
+
+			class MultiRepackPlugin(GamePlugin):
+				game_id = "multi_repack_game"
+				game_name = "Multi Repack Game"
+				save_sources = [
+					{"id": "repack_a", "kind": "directory", "paths": [str(repack_a)]},
+					{"id": "repack_b", "kind": "directory", "paths": [str(repack_b), str(repack_c)]},
+				]
+
+			plug = MultiRepackPlugin()
+			prof = GameProfile(id="mr_prof", plugin_id="multi_repack_game")
+			cfg = ConfigManager()
+			cfg.config_dir = base / "config"
+			cfg.backups_dir = base / "backups"
+
+			dest_zip = base / "backup.zip"
+			run_backup(prof, cfg, plug, dest_zip=dest_zip)
+
+			# 1. Restore when only repack_a exists -> should NOT create repack_b or repack_c
+			run_restore(prof, cfg, dest_zip, plug, clear_first=True)
+			self.assertTrue((repack_a / "slot1.sav").exists())
+			self.assertFalse(repack_b.exists())
+			self.assertFalse(repack_c.exists())
+
+			# 2. Cross-repacker migration: remove repack_a, create repack_c -> should restore into repack_c only
+			import shutil
+			shutil.rmtree(repack_a)
+			repack_c.mkdir(parents=True)
+			(repack_c / "old.sav").write_text("old")
+
+			run_restore(prof, cfg, dest_zip, plug, clear_first=True)
+			self.assertFalse(repack_a.exists())
+			self.assertFalse(repack_b.exists())
+			self.assertTrue((repack_c / "slot1.sav").exists())
+			self.assertEqual((repack_c / "slot1.sav").read_text(), "from_a")
+			self.assertFalse((repack_c / "old.sav").exists())
+
+			# 3. No save folder exists -> raises FileNotFoundError asking user to launch the game
+			shutil.rmtree(repack_c)
+			with self.assertRaises(FileNotFoundError) as ctx:
+				run_restore(prof, cfg, dest_zip, plug, clear_first=True)
+			self.assertIn("launch the game", str(ctx.exception).lower())
+			self.assertFalse(repack_a.exists())
+			self.assertFalse(repack_b.exists())
+			self.assertFalse(repack_c.exists())
+
+	def test_restore_steam_id64_adaptation_and_no_cross_component_dump(self) -> None:
+		import shutil
+		from BackupSeeker.core import ConfigManager, GameProfile, run_backup, run_restore
+		from BackupSeeker.plugins.base import GamePlugin
+
+		with tempfile.TemporaryDirectory() as td:
+			base = Path(td)
+			savegames = base / "SaveGames"
+			codex = base / "CODEX"
+			(savegames / "Slots" / "Slot_1").mkdir(parents=True)
+			(savegames / "Slots" / "Slot_1" / "Data.sav").write_text("gog_save")
+			codex.mkdir(parents=True)
+			(codex / "achievements.ini").write_text("ach=1")
+
+			class StrayLikePlugin(GamePlugin):
+				game_id = "stray_like"
+				game_name = "Stray Like"
+				save_sources = [
+					{"id": "unreal_native", "kind": "directory", "paths": [str(savegames)]},
+					{"id": "codex_dodi", "kind": "directory", "paths": [str(codex)]},
+				]
+
+			plug = StrayLikePlugin()
+			prof = GameProfile(id="stray_prof", plugin_id="stray_like")
+			cfg = ConfigManager()
+			cfg.config_dir = base / "config"
+			cfg.backups_dir = base / "backups"
+
+			# Backup GOG/flat layout + codex_dodi
+			gog_zip = base / "gog_backup.zip"
+			run_backup(prof, cfg, plug, dest_zip=gog_zip)
+
+			# 1. If SaveGames is missing while CODEX exists, must NOT dump unreal_native into CODEX
+			shutil.rmtree(savegames)
+			with self.assertRaises(FileNotFoundError):
+				run_restore(prof, cfg, gog_zip, plug, clear_first=True)
+			self.assertFalse((codex / "Slots").exists())
+
+			# 2. GOG/flat archive -> Steam/CODEX dest (has SteamID64 folder)
+			sid_a = "76561197960267366"
+			(savegames / sid_a / "Slots" / "Slot_1").mkdir(parents=True)
+			(savegames / sid_a / "Slots" / "Slot_1" / "Data.sav").write_text("empty_new")
+			run_restore(prof, cfg, gog_zip, plug, clear_first=True)
+			self.assertTrue((savegames / sid_a / "Slots" / "Slot_1" / "Data.sav").exists())
+			self.assertEqual((savegames / sid_a / "Slots" / "Slot_1" / "Data.sav").read_text(), "gog_save")
+			self.assertFalse((savegames / "Slots").exists())
+
+			# 3. SteamID64 archive -> different SteamID64 dest
+			steam_zip = base / "steam_backup.zip"
+			run_backup(prof, cfg, plug, dest_zip=steam_zip)
+			shutil.rmtree(savegames)
+			sid_b = "76561198012345678"
+			(savegames / sid_b / "Slots").mkdir(parents=True)
+			run_restore(prof, cfg, steam_zip, plug, clear_first=True)
+			self.assertTrue((savegames / sid_b / "Slots" / "Slot_1" / "Data.sav").exists())
+			self.assertEqual((savegames / sid_b / "Slots" / "Slot_1" / "Data.sav").read_text(), "gog_save")
+			self.assertFalse((savegames / sid_a).exists())
+
+			# 4. SteamID64 archive -> GOG/flat dest
+			shutil.rmtree(savegames)
+			(savegames / "Slots").mkdir(parents=True)
+			run_restore(prof, cfg, steam_zip, plug, clear_first=True)
+			self.assertTrue((savegames / "Slots" / "Slot_1" / "Data.sav").exists())
+			self.assertEqual((savegames / "Slots" / "Slot_1" / "Data.sav").read_text(), "gog_save")
+			self.assertFalse((savegames / sid_a).exists())
+
 
 if __name__ == "__main__":
 	unittest.main()
