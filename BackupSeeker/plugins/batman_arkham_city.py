@@ -39,9 +39,9 @@ class BatmanArkhamCityPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/WB Games/Batman Arkham City GOTY/SaveData",
-					"%USERPROFILE%/Documents/WB Games/Batman Arkham City GOTY",
 					"%USERPROFILE%/Documents/WB Games/Batman Arkham City/SaveData",
 				],
+				"paths_priority": True,
 			},
 		]
 		sources.extend(self.get_named_steam_emulator_sources(_STEAM_APP_ID))

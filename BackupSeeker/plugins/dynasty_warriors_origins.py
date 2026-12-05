@@ -39,7 +39,6 @@ class DynastyWarriorsOriginsPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/KoeiTecmo/DynastyWarriorsOrigins",
-					"%ONEDRIVE%/Documents/KoeiTecmo/DynastyWarriorsOrigins",
 				],
 			},
 		]

@@ -39,8 +39,6 @@ class MaxPayne3Plugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/Rockstar Games/Max Payne 3/Profiles",
-					"%USERPROFILE%/Documents/Rockstar Games/Max Payne 3",
-					"%ONEDRIVE%/Documents/Rockstar Games/Max Payne 3/Profiles",
 				],
 			},
 			{

@@ -39,8 +39,6 @@ class RedDeadRedemptionPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/Rockstar Games/Red Dead Redemption/Profiles",
-					"%USERPROFILE%/Documents/Rockstar Games/Red Dead Redemption",
-					"%ONEDRIVE%/Documents/Rockstar Games/Red Dead Redemption/Profiles",
 				],
 			},
 			{

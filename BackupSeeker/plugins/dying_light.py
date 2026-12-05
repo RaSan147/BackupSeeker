@@ -39,7 +39,6 @@ class DyingLightPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/DyingLight/out/save",
-					"%USERPROFILE%/Documents/DyingLight",
 				],
 			},
 		]

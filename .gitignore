@@ -223,6 +223,10 @@ __marimo__/
 /backups*/
 !/BackupSeeker/
 
+# Local safety copies taken before bulk archive rewrites
+/_backups_before_zip_upgrade_*/
+/_last_zip_backup_dir.txt
+
 # Ignore local app data/cache
 /BackupSeeker/data/
 

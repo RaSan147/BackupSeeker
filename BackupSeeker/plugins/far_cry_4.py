@@ -57,7 +57,6 @@ class FarCry4Plugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/My Games/Far Cry 4",
-					"%ONEDRIVE%/Documents/My Games/Far Cry 4",
 				],
 			},
 			{

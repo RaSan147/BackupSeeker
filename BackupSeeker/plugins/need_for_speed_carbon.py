@@ -32,7 +32,6 @@ class NeedForSpeedCarbonPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/NFS Carbon",
-					"%ONEDRIVE%/Documents/NFS Carbon",
 					"%APPDATA%/NFS Carbon",
 				],
 			},

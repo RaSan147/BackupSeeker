@@ -35,6 +35,34 @@ CANDIDACY_NO_CANDIDATE_THIS_OR_IDS = "no_candidate_this_or_ids"
 CANDIDACY_ALWAYS = "always"
 
 
+def select_entry_paths(entry: dict[str, Any]) -> list[str]:
+	"""Paths of one ``directory`` entry that should be walked, after resolving ``paths_priority``.
+
+	A ``directory`` entry normally lists *alternative* locations for the same saves: at most
+	one of them is the real save folder on a given install. When ``paths_priority`` is set,
+	only the first existing candidate is used, so files are never collected twice from a
+	folder and its own subfolder. Without it every listed path is walked (multi-location
+	saves, e.g. a base game folder plus a separate DLC folder).
+	"""
+
+	raw_paths = [str(p).strip() for p in entry.get("paths") or []]
+	paths = [p for p in raw_paths if p]
+	if entry.get("paths_priority") and len(paths) > 1:
+		from ..core import PathUtils
+
+		for candidate in paths:
+			try:
+				expanded = PathUtils.expand(candidate)
+			except Exception:
+				continue
+			try:
+				if expanded.exists() and expanded.is_dir():
+					return [candidate]
+			except OSError:
+				continue
+	return paths
+
+
 def flatten_locations_from_sources(sources: Sequence[dict[str, Any]]) -> list[tuple[str, str]]:
 	"""Expand ``directory`` entries to ``(id, contracted_path)`` rows (alternatives repeat ``id``)."""
 
@@ -43,8 +71,7 @@ def flatten_locations_from_sources(sources: Sequence[dict[str, Any]]) -> list[tu
 		if entry.get("kind") != SAVE_KIND_DIRECTORY:
 			continue
 		eid = str(entry.get("id") or "").strip() or "path_0"
-		for p in entry.get("paths") or []:
-			ps = str(p).strip()
+		for ps in select_entry_paths(entry):
 			if ps:
 				out.append((eid, ps))
 	return out
@@ -95,6 +122,8 @@ def _normalize_source_entry(entry: dict[str, Any]) -> dict[str, Any]:
 			base["pin_relative_segments"] = [str(x).strip() for x in pr_seg if str(x).strip()]
 		if "optional" in entry:
 			base["optional"] = bool(entry["optional"])
+		if "paths_priority" in entry:
+			base["paths_priority"] = bool(entry["paths_priority"])
 		pr = entry.get("prompt")
 		if isinstance(pr, dict) and pr:
 			base["prompt"] = dict(pr)

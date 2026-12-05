@@ -93,13 +93,13 @@ class ResidentEvil2Plugin(GamePlugin):
 				"id": "rune",
 				"label": "RUNE Repack",
 				"kind": SAVE_KIND_DIRECTORY,
-				"paths": [self.get_rune_path(_STEAM_APP_ID, "remote/win64_save"), self.get_rune_path(_STEAM_APP_ID)],
+				"paths": [self.get_rune_path(_STEAM_APP_ID, "")],
 			},
 			{
 				"id": "flt",
 				"label": "FairLight (FLT) Repack",
 				"kind": SAVE_KIND_DIRECTORY,
-				"paths": [self.get_flt_path(_STEAM_APP_ID, "remote/win64_save"), self.get_flt_path(_STEAM_APP_ID)],
+				"paths": [self.get_flt_path(_STEAM_APP_ID, "")],
 			},
 		]
 		return sources

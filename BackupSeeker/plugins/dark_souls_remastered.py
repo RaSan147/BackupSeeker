@@ -39,7 +39,6 @@ class DarkSoulsRemasteredPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/NBGI/DARK SOULS REMASTERED",
-					"%ONEDRIVE%/Documents/NBGI/DARK SOULS REMASTERED",
 				],
 			},
 		]

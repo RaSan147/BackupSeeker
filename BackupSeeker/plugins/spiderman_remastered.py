@@ -39,7 +39,6 @@ class SpidermanRemasteredPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/Marvel's Spider-Man Remastered",
-					"%ONEDRIVE%/Documents/Marvel's Spider-Man Remastered",
 				],
 			},
 		]

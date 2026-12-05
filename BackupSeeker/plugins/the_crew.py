@@ -40,7 +40,6 @@ class TheCrewPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/The Crew",
-					"%ONEDRIVE%/Documents/The Crew",
 				],
 			},
 			{

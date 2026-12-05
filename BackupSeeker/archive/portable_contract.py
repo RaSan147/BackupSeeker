@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,276 @@ def prompt_yes(question: str) -> bool:
 	try:
 		return input(question).strip().lower() in ("y", "yes")
 	except EOFError:
+		return False
+
+
+# ---------------------------------------------------------------------------
+# Shared restore planning
+#
+# This module is copied verbatim into every backup archive (``_backupseeker/embed/``),
+# and the desktop app imports it from ``BackupSeeker.archive``. Both restore pipelines
+# MUST use these helpers so the GUI and the portable CLI can never drift apart.
+# ---------------------------------------------------------------------------
+
+_PATH_SEP_RE = ("/", "\\")
+
+
+class RestoreTargetError(RuntimeError):
+	"""No existing destination folder could be resolved for a backup component."""
+
+
+def expand_contracted_paths(path_str: str) -> list[Path]:
+	"""Expand one contracted path to every existing/unexpanded concrete candidate."""
+
+	if not path_str or not str(path_str).strip():
+		return []
+	text = str(path_str).strip()
+	if "*" in text or "?" in text:
+		import glob
+
+		expanded = os.path.expanduser(os.path.expandvars(text))
+		try:
+			found = [Path(p) for p in glob.glob(expanded, recursive=True)]
+		except Exception:
+			found = []
+		if found:
+			return found
+		safe = text.replace("*", "default").replace("?", "1")
+		return [Path(os.path.expanduser(os.path.expandvars(safe)))]
+	return [Path(os.path.expanduser(os.path.expandvars(text)))]
+
+
+def _list_dir_names(path: Path) -> set[str]:
+	try:
+		return {c.name for c in path.iterdir()}
+	except OSError:
+		return set()
+
+
+def _split_top(rel_posix: str) -> str:
+	return rel_posix.replace("\\", "/").split("/", 1)[0]
+
+
+def compute_wrapper_dir_transform(
+	dest_root: Path,
+	archive_rel_paths: list[str],
+) -> tuple[str | None, str | None]:
+	"""Detect account/profile wrapper folder differences between archive and ``dest_root``.
+
+	Returns ``(strip_prefix, add_prefix)`` based purely on structure - never on
+	platform-specific ID formats - so it works for SteamID64, Epic hex IDs, GOG IDs,
+	Ubisoft UUIDs or any custom profile folder.
+
+	- Flat archive -> wrapped dest (``Slots/…`` -> ``<ID>/Slots/…``): ``(None, <ID>)``
+	- Wrapped archive -> differently wrapped dest (``<A>/Slots/…`` -> ``<B>/Slots/…``): ``(<A>, <B>)``
+	- Wrapped archive -> flat dest (``<A>/Slots/…`` -> ``Slots/…``): ``(<A>, None)``
+	"""
+
+	if not archive_rel_paths or not dest_root or not dest_root.exists() or not dest_root.is_dir():
+		return (None, None)
+
+	arch_top_names = {_split_top(p) for p in archive_rel_paths}
+
+	# The archive was rooted one level above the destination: its top-level entry is the
+	# destination folder itself (e.g. dest ``…/883710/remote`` with members ``remote/…``).
+	# That wrapper belongs to the parent, so strip it rather than nesting it again.
+	if dest_root.name and dest_root.name in arch_top_names:
+		return (dest_root.name, None)
+
+	try:
+		dest_children = list(dest_root.iterdir())
+	except OSError:
+		return (None, None)
+	if not dest_children:
+		return (None, None)
+
+	dest_names = {c.name for c in dest_children}
+	dest_dirs = [c for c in dest_children if c.is_dir()]
+
+	# Already aligned: archive and destination share a top-level entry.
+	if dest_names & arch_top_names:
+		return (None, None)
+
+	def _find_matching_subdir(expected_inner_names: set[str]) -> str | None:
+		matched: list[tuple[float, str]] = []
+		for d in dest_dirs:
+			if _list_dir_names(d) & expected_inner_names:
+				try:
+					mtime = d.stat().st_mtime
+				except OSError:
+					mtime = 0.0
+				matched.append((mtime, d.name))
+		if matched:
+			matched.sort(key=lambda x: x[0], reverse=True)
+			return matched[0][1]
+		return None
+
+	# 1. Flat archive -> wrapped destination.
+	dest_wrapper = _find_matching_subdir(arch_top_names)
+	if dest_wrapper is not None:
+		return (None, dest_wrapper)
+
+	arch_wrapper: str | None = None
+	all_have_subpath = all("/" in p.replace("\\", "/") for p in archive_rel_paths)
+	if all_have_subpath and len(arch_top_names) == 1:
+		arch_wrapper = next(iter(arch_top_names))
+		arch_inner_names = {
+			p.replace("\\", "/").split("/", 2)[1]
+			for p in archive_rel_paths
+			if p.replace("\\", "/").count("/") >= 1
+		}
+
+		# 2a. Wrapped archive -> flat destination.
+		if dest_names & arch_inner_names:
+			return (arch_wrapper, None)
+
+		# 2b. Wrapped archive -> differently wrapped destination.
+		dest_wrapper = _find_matching_subdir(arch_inner_names)
+		if dest_wrapper is not None and dest_wrapper != arch_wrapper:
+			return (arch_wrapper, dest_wrapper)
+
+	# 3. Single empty directory (e.g. game launched once and created an empty account folder).
+	# Only valid for structured archives (every path has a sub-folder), otherwise a lone empty
+	# folder on disk could wrongly capture flat files such as ``achievements.ini``.
+	if (
+		all_have_subpath
+		and len(dest_children) == 1
+		and len(dest_dirs) == 1
+		and not _list_dir_names(dest_dirs[0])
+	):
+		empty_dir = dest_dirs[0].name
+		if arch_wrapper is not None and empty_dir != arch_wrapper:
+			return (arch_wrapper, empty_dir)
+		return (None, empty_dir)
+
+	return (None, None)
+
+
+def choose_existing_destination(
+	contracted_paths: list[str],
+	*,
+	expand_paths=expand_contracted_paths,
+) -> Path | None:
+	"""Return the best existing directory among ``contracted_paths`` (prefers non-empty ones)."""
+
+	existing: list[Path] = []
+	seen: set[str] = set()
+	for contracted in contracted_paths:
+		for p in expand_paths(str(contracted)):
+			try:
+				p_res = p.resolve()
+			except Exception:
+				p_res = p
+			key = str(p_res)
+			if key in seen:
+				continue
+			seen.add(key)
+			try:
+				if p_res.exists() and p_res.is_dir():
+					existing.append(p_res)
+			except OSError:
+				continue
+	if not existing:
+		return None
+	for p in existing:
+		try:
+			if any(p.iterdir()):
+				return p
+		except OSError:
+			continue
+	return existing[0]
+
+
+@dataclass(frozen=True)
+class RestoreTargetPlan:
+	"""Resolved restore destination for one archive component (``<sanitized_key>/``)."""
+
+	sanitized_key: str
+	dest_root: Path
+	strip_prefix: str | None = None
+	add_prefix: str | None = None
+
+	def map_rel(self, rel_posix: str) -> str:
+		"""Map an archive-relative POSIX path to the path used under :attr:`dest_root`."""
+
+		rel = rel_posix.replace("\\", "/")
+		if self.strip_prefix and rel.startswith(self.strip_prefix + "/"):
+			rel = rel[len(self.strip_prefix) + 1 :]
+		if self.add_prefix:
+			rel = f"{self.add_prefix}/{rel}"
+		return rel
+
+	def target_path(self, rel_posix: str) -> Path:
+		return self.dest_root / self.map_rel(rel_posix).replace("/", os.sep)
+
+
+def build_restore_plan(
+	archive_rels_by_key: dict[str, list[str]],
+	candidates_by_key: dict[str, list[str]],
+	*,
+	migration_candidates: list[str] | None = None,
+	expand_paths=expand_contracted_paths,
+	manual_single_root: str | None = None,
+) -> list[RestoreTargetPlan]:
+	"""Resolve each archive component to an existing on-disk folder.
+
+	Never invents folders for candidate paths that do not exist. ``migration_candidates``
+	lets a component move into whichever save folder this install actually uses, but the
+	caller must exclude keys that are also present in the archive (those are distinct
+	components such as saves vs. emulator achievements).
+	"""
+
+	plan: list[RestoreTargetPlan] = []
+	for sk, rels in archive_rels_by_key.items():
+		dest = choose_existing_destination(candidates_by_key.get(sk, []), expand_paths=expand_paths)
+		if dest is None and migration_candidates:
+			dest = choose_existing_destination(migration_candidates, expand_paths=expand_paths)
+		if dest is None:
+			if manual_single_root:
+				roots = expand_paths(manual_single_root)
+				dest = roots[0] if roots else None
+			if dest is None:
+				raise RestoreTargetError(sk)
+		strip_prefix, add_prefix = compute_wrapper_dir_transform(dest, rels)
+		plan.append(
+			RestoreTargetPlan(
+				sanitized_key=sk,
+				dest_root=dest,
+				strip_prefix=strip_prefix,
+				add_prefix=add_prefix,
+			)
+		)
+	return plan
+
+
+def group_archive_rels(archive_members: list[str]) -> dict[str, list[str]]:
+	"""Group archive member names by ``<sanitized_key>/`` rest path (skips reserved members)."""
+
+	out: dict[str, list[str]] = {}
+	for member in archive_members:
+		if not member or member.endswith("/"):
+			continue
+		n = member.replace("\\", "/")
+		if n.startswith("_backupseeker/"):
+			continue
+		parts = n.split("/", 1)
+		if len(parts) < 2 or not parts[1]:
+			continue
+		out.setdefault(parts[0], []).append(parts[1])
+	return out
+
+
+def is_within_root(root: Path, candidate: Path) -> bool:
+	"""True when ``candidate`` stays inside ``root`` after resolution (blocks symlink escapes)."""
+
+	try:
+		root_abs = os.path.abspath(str(root))
+		cand_abs = os.path.abspath(str(candidate))
+	except Exception:
+		return False
+	try:
+		return os.path.commonpath([root_abs, cand_abs]) == root_abs
+	except ValueError:
 		return False
 
 
@@ -156,17 +427,16 @@ class PortableRestoreContext:
 						return False, "Not an existing folder."
 				return True, ""
 
-		specs_fn = getattr(plugin, "restore_input_specs", None)
-		specs = specs_fn() if callable(specs_fn) else []
+		specs = plugin.restore_input_specs()
 		if not specs:
 			return {}
 		out: dict[str, str] = {}
 		for spec in specs:
-			key = getattr(spec, "key", "") or ""
-			prompt = getattr(spec, "prompt", "") or ""
-			kind = getattr(spec, "kind", "existing_directory") or "existing_directory"
-			example = getattr(spec, "example", "") or ""
-			vals = tuple(getattr(spec, "validations", ()) or ())
+			key = spec.key
+			prompt = spec.prompt
+			kind = spec.kind or "existing_directory"
+			example = spec.example
+			vals = tuple(spec.validations or ())
 			if not key:
 				continue
 			while True:
@@ -221,12 +491,62 @@ class PortableRestoreContext:
 		print(f"Backup folder: {self.backup_root}")
 		print()
 
-		for sk, contracted in sorted(key_to_contracted.items()):
-			dest = expand_contracted(contracted)
+		# Discover which components are actually inside the archive.
+		archive_rels_by_key: dict[str, list[str]] = {}
+		for child in sorted(self.backup_root.iterdir()) if self.backup_root.is_dir() else []:
+			if not child.is_dir() or child.name.startswith("_backupseeker"):
+				continue
+			rels: list[str] = []
+			for dirpath, _, filenames in os.walk(child):
+				for fn in filenames:
+					full = Path(dirpath) / fn
+					try:
+						rels.append(full.relative_to(child).as_posix())
+					except ValueError:
+						continue
+			if rels:
+				archive_rels_by_key[child.name] = rels
+
+		if not archive_rels_by_key:
+			print("No save folders found next to the backup metadata.", file=sys.stderr)
+			return
+
+		# Keys present in the archive are distinct components, so they must not be
+		# migration targets for one another (e.g. saves vs. emulator achievements).
+		migration_candidates = [
+			cp for sk, cp in key_to_contracted.items() if sk not in archive_rels_by_key
+		]
+		candidates_by_key = {sk: [cp] for sk, cp in key_to_contracted.items()}
+
+		try:
+			plan = build_restore_plan(
+				archive_rels_by_key,
+				candidates_by_key,
+				migration_candidates=migration_candidates,
+			)
+		except RestoreTargetError as ex:
+			missing = str(ex) or "a save component"
+			print(
+				f"\nNo existing save folder found for [{missing}].\n"
+				"Launch the game and create a save (or reach the first auto-save) so its save\n"
+				"folder is generated, then run this restore again.",
+				file=sys.stderr,
+			)
+			return
+
+		planned_by_key = {p.sanitized_key: p for p in plan}
+
+		for sk in sorted(planned_by_key):
+			target = planned_by_key[sk]
+			dest = target.dest_root
 			src_dir = self.backup_root / sk
 			if not src_dir.is_dir():
 				print(f"[{sk}] skip — folder not in archive: {sk}/")
 				continue
+
+			note = ""
+			if target.add_prefix:
+				note = f" (files placed under '{target.add_prefix}/')"
 
 			if dest.exists() and any(dest.iterdir()):
 				if not prompt_yes(
@@ -254,11 +574,18 @@ class PortableRestoreContext:
 					if not is_safe_relative_path(rel):
 						print(f"warning: skipped unsafe path {rel}")
 						continue
-					out_path = dest / rel.replace("/", os.sep)
-					out_path.parent.mkdir(parents=True, exist_ok=True)
-					shutil.copy2(full, out_path)
+					out_path = target.target_path(rel)
+					if not is_within_root(dest, out_path):
+						print(f"warning: skipped path outside destination {rel}")
+						continue
+					try:
+						out_path.parent.mkdir(parents=True, exist_ok=True)
+						shutil.copy2(full, out_path)
+					except Exception as ex:
+						print(f"warning: could not write {out_path}: {ex}", file=sys.stderr)
+						continue
 					n += 1
-			print(f"[{sk}] restored {n} file(s) -> {dest}")
+			print(f"[{sk}] restored {n} file(s) -> {dest}{note}")
 
 		reg = self.bundle.get("registry_export")
 		if isinstance(reg, dict) and reg.get("entries") and sys.platform.startswith("win"):

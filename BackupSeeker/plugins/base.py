@@ -839,6 +839,7 @@ class GamePlugin(ABC):
 			"label": "Goldberg Steam Emulator",
 			"kind": SAVE_KIND_DIRECTORY,
 			"paths": [goldberg_sub, goldberg_root] if goldberg_sub != goldberg_root else [goldberg_root],
+			"paths_priority": goldberg_sub != goldberg_root,
 		})
 
 		# 5. GSE / Hydra
@@ -857,6 +858,7 @@ class GamePlugin(ABC):
 			"label": "RUNE Repack",
 			"kind": SAVE_KIND_DIRECTORY,
 			"paths": [rune_sub, rune_root] if rune_sub != rune_root else [rune_root],
+			"paths_priority": rune_sub != rune_root,
 		})
 
 		# 7. FairLight (FLT) Repack
@@ -867,6 +869,7 @@ class GamePlugin(ABC):
 			"label": "FairLight (FLT) Repack",
 			"kind": SAVE_KIND_DIRECTORY,
 			"paths": [flt_sub, flt_root] if flt_sub != flt_root else [flt_root],
+			"paths_priority": flt_sub != flt_root,
 		})
 
 		# 8. EMPRESS Repack
@@ -880,6 +883,7 @@ class GamePlugin(ABC):
 				f"%PUBLIC%/Documents/EMPRESS/{app_id}/{subfolder}".rstrip("/\\"),
 				f"%PUBLIC%/Documents/EMPRESS/{app_id}".rstrip("/\\"),
 			],
+			"paths_priority": True,
 		})
 
 		# 9. CPY Repack
@@ -891,6 +895,7 @@ class GamePlugin(ABC):
 				cls.get_cpy_path(app_id),
 				f"%USERPROFILE%/Documents/CPY_SAVES/{app_id}",
 			],
+			"paths_priority": True,
 		})
 
 		# 10. Nemirtingas Steam Emu
@@ -899,6 +904,7 @@ class GamePlugin(ABC):
 			"label": "Nemirtingas Steam Emu",
 			"kind": SAVE_KIND_DIRECTORY,
 			"paths": cls.get_nemirtingas_paths(app_id),
+			"paths_priority": True,
 		})
 
 		# 11. SmartSteamEmu

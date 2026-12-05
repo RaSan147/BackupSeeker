@@ -61,6 +61,38 @@ def _extra_readme_from_bundle(data: Dict[str, Any]) -> Optional[List[str]]:
 	return None
 
 
+def _resolve_plugin_source(plugins_dir: Path, game_id: str) -> Optional[Path]:
+	"""Find the plugin ``.py`` that declares ``game_id``.
+
+	File names do not always match ``game_id`` (e.g. ``grand_theft_auto_5`` lives in
+	``grand_theft_auto_v.py``), so resolve through each module's ``EXPORT`` classes instead
+	of assuming ``<game_id>.py``.
+	"""
+
+	direct = plugins_dir / f"{game_id}.py"
+	if direct.is_file():
+		return direct
+
+	import importlib
+	import pkgutil
+
+	skipped = {"__init__", "base", "save_sources", "prompt_validation", "TEMPLATE_PLUGIN"}
+	for info in pkgutil.iter_modules([str(plugins_dir)]):
+		if info.name in skipped:
+			continue
+		try:
+			mod = importlib.import_module(f"BackupSeeker.plugins.{info.name}")
+		except Exception:
+			continue
+		for cls in getattr(mod, "EXPORT", None) or []:
+			try:
+				if getattr(cls, "game_id", None) and str(cls().game_id) == game_id:
+					return plugins_dir / f"{info.name}.py"
+			except Exception:
+				continue
+	return None
+
+
 def upgrade_backup_zip(
 	path: Path,
 	*,
@@ -96,6 +128,29 @@ def upgrade_backup_zip(
 	except (zipfile.BadZipFile, OSError) as ex:
 		return ZipUpgradeResult(p, "error", str(ex))
 
+	# Older builds could store the same member twice. Collapse duplicates so the archive has
+	# exactly one entry per path: keep the last occurrence (matching restore's last-write-wins)
+	# and only when the duplicate payloads agree; otherwise keep every version untouched.
+	by_name: Dict[str, List[zipfile.ZipInfo]] = {}
+	for zi in preserve_infos:
+		by_name.setdefault(zi.filename, []).append(zi)
+	deduped: List[zipfile.ZipInfo] = []
+	deduped_count = 0
+	for zi_list in by_name.values():
+		if len(zi_list) == 1:
+			deduped.append(zi_list[0])
+			continue
+		first = zi_list[0]
+		uniform = all(
+			zi.CRC == first.CRC and zi.file_size == first.file_size for zi in zi_list[1:]
+		)
+		if uniform:
+			deduped.append(zi_list[-1])
+			deduped_count += len(zi_list) - 1
+		else:
+			deduped.extend(zi_list)
+	preserve_infos = deduped
+
 	try:
 		data = json.loads(raw.decode("utf-8"))
 	except (UnicodeDecodeError, json.JSONDecodeError) as ex:
@@ -118,14 +173,17 @@ def upgrade_backup_zip(
 	plugins_dir = pkg_root / "BackupSeeker" / "plugins"
 	embed_arcname: Optional[str] = None
 	embed_py_source: Optional[str] = None
+	embed_skipped = ""
 	if kind == "mechanical_python" and gid:
-		pp = plugins_dir / f"{gid}.py"
-		if pp.is_file():
+		pp = _resolve_plugin_source(plugins_dir, gid)
+		if pp is not None:
 			try:
 				embed_py_source = pp.read_text(encoding="utf-8")
 				embed_arcname = embedded_plugin_arc_path(gid)
 			except OSError as ex:
 				return ZipUpgradeResult(p, "error", f"read plugin {pp}: {ex}")
+		else:
+			embed_skipped = f"no plugin source for game_id {gid!r}"
 
 	reg = data.get("registry_export")
 	has_registry = isinstance(reg, dict) and bool(reg.get("entries"))
@@ -187,6 +245,10 @@ def upgrade_backup_zip(
 	detail_parts = ["portable CLI + embed", "bundle rewritten (same content, canonical JSON)"]
 	if embed_arcname:
 		detail_parts.append(f"plugin {gid}")
+	elif embed_skipped:
+		detail_parts.append(embed_skipped)
+	if deduped_count:
+		detail_parts.append(f"removed {deduped_count} duplicate member(s)")
 	return ZipUpgradeResult(p, "updated", "; ".join(detail_parts))
 
 

@@ -40,7 +40,6 @@ class DeadpoolPlugin(GamePlugin):
 				"paths": [
 					"%USERPROFILE%/Documents/My Games/Deadpool",
 					"%USERPROFILE%/Documents/Deadpool",
-					"%ONEDRIVE%/Documents/My Games/Deadpool",
 				],
 			},
 		]

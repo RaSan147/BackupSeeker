@@ -41,6 +41,7 @@ else:
 
 from . import archive as _archive_ns
 from . import plugin_runtime as _pr
+from .archive import portable_contract as _contract
 from .archive.constants import (
 	BACKUP_BUNDLE_PATH,
 	PORTABLE_CONTRACT_EMBED_PATH,
@@ -1074,31 +1075,188 @@ def clear_before_restore(plugin: object | None) -> bool:
 	return _pr.clear_folder_on_restore(plugin)
 
 
+def _restore_candidates(
+	profile: GameProfile,
+	plugin: object | None,
+	raw: dict[str, Any] | None,
+) -> tuple[list[tuple[str, str]], dict[str, list[str]]]:
+	"""Return ``(locs, candidates_by_sanitized_key)`` for restore planning."""
+
+	locs = profile.effective_save_locations(plugin)
+	if not locs and isinstance(raw, dict):
+		roots_meta = raw.get("roots")
+		if isinstance(roots_meta, list):
+			locs = [
+				(str(r.get("logical_key") or r.get("sanitized_key") or "loc"), str(r.get("contracted_save_path")))
+				for r in roots_meta
+				if isinstance(r, dict) and r.get("contracted_save_path")
+			]
+
+	candidates_by_sk: dict[str, list[str]] = {}
+	for logical_key, contracted in locs:
+		candidates_by_sk.setdefault(zip_sanitized_key(logical_key, plugin), []).append(contracted)
+
+	if isinstance(raw, dict):
+		for r in raw.get("roots") or []:
+			if not isinstance(r, dict):
+				continue
+			sk_entry = r.get("sanitized_key")
+			cp_entry = r.get("contracted_save_path")
+			if sk_entry and cp_entry and sk_entry not in candidates_by_sk:
+				candidates_by_sk.setdefault(sk_entry, []).append(cp_entry)
+
+	return locs, candidates_by_sk
+
+
+def _find_oversized_archive_members(backup_file: Path) -> list[tuple[str, int]]:
+	"""Return ``(name, size)`` for archive members exceeding the per-entry extraction guard."""
+
+	out: list[tuple[str, int]] = []
+	with zipfile.ZipFile(backup_file, "r") as zf:
+		for info in zf.infolist():
+			name = info.filename
+			if not name or name.endswith("/"):
+				continue
+			n = name.replace("\\", "/")
+			if n.startswith("_backupseeker/"):
+				continue
+			if info.file_size > MAX_RESTORE_ENTRY_UNCOMPRESSED_BYTES:
+				out.append((name, info.file_size))
+	return out
+
+
+def _read_archive_save_members(backup_file: Path) -> dict[str, list[str]]:
+	"""Group archive save members by sanitized key, skipping metadata and unsafe paths."""
+
+	out: dict[str, list[str]] = {}
+	with zipfile.ZipFile(backup_file, "r") as zf:
+		for info in zf.infolist():
+			name = info.filename
+			if not name or name.endswith("/"):
+				continue
+			n = name.replace("\\", "/")
+			if n.startswith("_backupseeker/"):
+				continue
+			parts = n.split("/", 1)
+			if len(parts) < 2 or not parts[1]:
+				continue
+			sk, rest = parts
+			if not is_safe_zip_member_rest(rest):
+				continue
+			out.setdefault(sk, []).append(rest)
+	return out
+
+
+def _restore_plan_for_profile(
+	profile: GameProfile,
+	plugin: object | None,
+	backup_file: Path,
+	raw: dict[str, Any] | None = None,
+) -> list[_contract.RestoreTargetPlan]:
+	"""Resolve the exact restore destinations for ``backup_file`` (raises ``RestoreTargetError``)."""
+
+	locs, candidates_by_sk = _restore_candidates(profile, plugin, raw)
+	if not locs:
+		raise FileNotFoundError("No save locations configured for this profile.")
+	archive_rels = _read_archive_save_members(backup_file)
+	if not archive_rels:
+		raise RuntimeError("This backup archive contains no restoreable save data.")
+
+	seen = set(archive_rels)
+	migration_candidates = [
+		contracted
+		for logical_key, contracted in locs
+		if zip_sanitized_key(logical_key, plugin) not in seen
+	]
+	manual_single_root: str | None = None
+	if (
+		not (profile.plugin_id or "").strip()
+		and len(locs) == 1
+		and not PathUtils.has_wildcard(locs[0][1])
+	):
+		manual_single_root = locs[0][1]
+
+	return _contract.build_restore_plan(
+		archive_rels,
+		candidates_by_sk,
+		migration_candidates=migration_candidates,
+		manual_single_root=manual_single_root,
+		expand_paths=_contract.expand_contracted_paths,
+	)
+
+
 def restore_confirmation_details(
 	profile: GameProfile,
 	plugin: object | None,
 	config: ConfigManager,
+	backup_file: Path | None = None,
 ) -> dict[str, Any]:
-	"""Facts for UI copy: wipe vs merge, and whether safety ZIPs are written per root."""
+	"""Facts for UI copy, describing the folders restore will actually write to."""
 
 	label = profile.resolved_name(plugin)
 	clear_first = clear_before_restore(plugin)
 	locs = profile.effective_save_locations(plugin)
 	safety_folder = config.safety_backup_dir_for_profile(profile, plugin)
+
+	unresolved = ""
+	target_paths: list[tuple[str, Path, bool]] = []
+	if backup_file is not None:
+		try:
+			plan = _restore_plan_for_profile(profile, plugin, backup_file)
+		except _contract.RestoreTargetError as ex:
+			unresolved = str(ex) or "a save component"
+			plan = []
+		except (OSError, RuntimeError, FileNotFoundError):
+			plan = []
+		for target in plan:
+			target_paths.append(
+				(
+					target.sanitized_key,
+					target.dest_root,
+					bool(target.add_prefix or target.strip_prefix),
+				)
+			)
+
 	roots: list[dict[str, Any]] = []
-	for logical_key, contracted in locs:
-		dest = PathUtils.expand(contracted)
+	for key, dest, remapped in target_paths:
 		has_files = False
-		if dest.exists():
-			has_files = any(dest.iterdir())
+		try:
+			if dest.exists():
+				has_files = any(dest.iterdir())
+		except OSError:
+			has_files = False
 		roots.append(
 			{
-				"logical_key": logical_key,
+				"logical_key": key,
 				"expanded_path": str(dest),
 				"has_existing_files": has_files,
 				"safety_zip_first": has_files,
+				"layout_remapped": remapped,
 			}
 		)
+
+	if backup_file is None:
+		# Unknown archive: fall back to describing configured locations that exist on disk.
+		for logical_key, contracted in locs:
+			try:
+				dest = PathUtils.expand(contracted)
+			except Exception:
+				continue
+			has_files = False
+			try:
+				if dest.exists():
+					has_files = any(dest.iterdir())
+			except OSError:
+				has_files = False
+			roots.append(
+				{
+					"logical_key": logical_key,
+					"expanded_path": str(dest),
+					"has_existing_files": has_files,
+					"safety_zip_first": has_files,
+					"layout_remapped": False,
+				}
+			)
 
 	return {
 		"game_label": label,
@@ -1107,6 +1265,8 @@ def restore_confirmation_details(
 		"roots": roots,
 		"any_safety_zip": any(r["safety_zip_first"] for r in roots),
 		"policy_from_plugin": bool(plugin is not None and (profile.plugin_id or "").strip()),
+		"targets_resolved": backup_file is not None and bool(target_paths),
+		"unresolved_component": unresolved,
 	}
 
 
@@ -1383,143 +1543,6 @@ def run_backup(
 	return dest_zip
 
 
-def _unique_expand_roots(locs: list[tuple[str, str]]) -> list[Path]:
-	seen: set[str] = set()
-	out: list[Path] = []
-	for _, contracted in locs:
-		try:
-			roots = PathUtils.expand_wildcards(contracted) if PathUtils.has_wildcard(contracted) else [PathUtils.expand(contracted)]
-		except Exception:
-			continue
-		for p in roots:
-			try:
-				p_res = p.resolve()
-			except Exception:
-				p_res = p
-			key = str(p_res)
-			if key not in seen:
-				seen.add(key)
-				out.append(p_res)
-	return out
-
-
-def _compute_wrapper_dir_transform(
-	dest_root: Path,
-	archive_rel_paths: list[str],
-) -> tuple[str | None, str | None]:
-	"""Detect account/profile wrapper folder differences between archive and ``dest_root``.
-
-	Returns ``(strip_prefix, add_prefix)`` without relying on platform-specific ID formats:
-	- Flat archive -> wrapped dest (e.g. ``Slots/...`` -> ``<AccountID>/Slots/...``): ``(None, dest_wrapper)``
-	- Wrapped archive -> differently wrapped dest (e.g. ``<ID1>/Slots/...`` -> ``<ID2>/Slots/...``): ``(arch_wrapper, dest_wrapper)``
-	- Wrapped archive -> flat dest (e.g. ``<ID1>/Slots/...`` -> ``Slots/...``): ``(arch_wrapper, None)``
-	"""
-	if not archive_rel_paths or not dest_root.exists() or not dest_root.is_dir():
-		return (None, None)
-
-	try:
-		dest_children = list(dest_root.iterdir())
-	except OSError:
-		return (None, None)
-	if not dest_children:
-		return (None, None)
-
-	dest_names = {c.name for c in dest_children}
-	dest_dirs = [c for c in dest_children if c.is_dir()]
-
-	arch_top_names = {p.split("/", 1)[0] for p in archive_rel_paths}
-
-	# If dest_root already shares any top-level entry with the archive, layouts already align.
-	if dest_names & arch_top_names:
-		return (None, None)
-
-	def _dir_entries(d: Path) -> set[str]:
-		try:
-			return {c.name for c in d.iterdir()}
-		except OSError:
-			return set()
-
-	def _find_matching_subdir(expected_inner_names: set[str]) -> str | None:
-		matched: list[tuple[float, str]] = []
-		for d in dest_dirs:
-			if _dir_entries(d) & expected_inner_names:
-				try:
-					mtime = d.stat().st_mtime
-				except OSError:
-					mtime = 0.0
-				matched.append((mtime, d.name))
-		if matched:
-			matched.sort(key=lambda x: x[0], reverse=True)
-			return matched[0][1]
-		return None
-
-	# 1. Flat archive -> wrapped dest (e.g. dest/<AccountID>/ contains Slots/)
-	dest_wrapper = _find_matching_subdir(arch_top_names)
-	if dest_wrapper is not None:
-		return (None, dest_wrapper)
-
-	# 2. Wrapped archive (all paths share a single top-level directory, e.g. <ID1>/Slots/...)
-	all_have_subpath = all("/" in p for p in archive_rel_paths)
-	arch_wrapper: str | None = None
-	if all_have_subpath and len(arch_top_names) == 1:
-		arch_wrapper = next(iter(arch_top_names))
-		arch_inner_names = {p.split("/", 2)[1] for p in archive_rel_paths}
-
-		# 2a. Wrapped archive -> flat dest (dest directly contains inner entries like Slots/)
-		if dest_names & arch_inner_names:
-			return (arch_wrapper, None)
-
-		# 2b. Wrapped archive -> differently wrapped dest
-		dest_wrapper = _find_matching_subdir(arch_inner_names)
-		if dest_wrapper is not None and dest_wrapper != arch_wrapper:
-			return (arch_wrapper, dest_wrapper)
-
-	# 3. Single empty directory fallback (e.g. game was just launched and created empty <AccountID>/)
-	if len(dest_children) == 1 and len(dest_dirs) == 1 and not _dir_entries(dest_dirs[0]):
-		empty_dir = dest_dirs[0].name
-		if arch_wrapper is not None and empty_dir != arch_wrapper:
-			return (arch_wrapper, empty_dir)
-		return (None, empty_dir)
-
-	return (None, None)
-
-
-def _expand_candidate_roots(contracted: str) -> list[Path]:
-	try:
-		if PathUtils.has_wildcard(contracted):
-			return PathUtils.expand_wildcards(contracted)
-		return [PathUtils.expand(contracted)]
-	except Exception:
-		return []
-
-
-def _pick_existing_dir(contracted_paths: list[str]) -> Path | None:
-	"""Return the best existing directory from candidate paths, preferring non-empty ones."""
-	existing: list[Path] = []
-	seen: set[str] = set()
-	for contracted in contracted_paths:
-		for p in _expand_candidate_roots(contracted):
-			try:
-				p_res = p.resolve()
-			except Exception:
-				p_res = p
-			key = str(p_res)
-			if key in seen:
-				continue
-			seen.add(key)
-			if p_res.exists() and p_res.is_dir():
-				existing.append(p_res)
-	if not existing:
-		return None
-	for p in existing:
-		try:
-			if any(p.iterdir()):
-				return p
-		except OSError:
-			continue
-	return existing[0]
-
-
 def run_restore(
 	profile: GameProfile,
 	config: ConfigManager,
@@ -1543,19 +1566,10 @@ def run_restore(
 		)
 
 	raw = meta.raw
-	locs = profile.effective_save_locations(plugin)
-	if not locs and isinstance(raw, dict):
-		roots_meta = raw.get("roots")
-		if isinstance(roots_meta, list):
-			locs = [
-				(str(r.get("logical_key") or r.get("sanitized_key") or "loc"), str(r.get("contracted_save_path")))
-				for r in roots_meta
-				if isinstance(r, dict) and r.get("contracted_save_path")
-			]
-
+	locs, candidates_by_sk = _restore_candidates(profile, plugin, raw)
 	if not locs:
 		raise FileNotFoundError("No save locations configured for this profile.")
-	gm = raw.get("game")
+	gm = raw.get("game") if isinstance(raw, dict) else None
 	if isinstance(gm, dict) and isinstance(gm.get("plugin_id"), str):
 		arch_pid = gm["plugin_id"].strip()
 		if arch_pid and (profile.plugin_id or "").strip() and arch_pid != (profile.plugin_id or "").strip():
@@ -1565,82 +1579,26 @@ def run_restore(
 				(profile.plugin_id or "").strip(),
 			)
 
-	candidates_by_sk: dict[str, list[str]] = {}
-	all_contracted: list[str] = []
-	for logical_key, contracted in locs:
-		sk_key = zip_sanitized_key(logical_key, plugin)
-		candidates_by_sk.setdefault(sk_key, []).append(contracted)
-		all_contracted.append(contracted)
-
-	# Fallback from bundle manifest roots if some key isn't in current profile
-	for r in raw.get("roots", []):
-		if isinstance(r, dict):
-			sk_entry = r.get("sanitized_key")
-			cp_entry = r.get("contracted_save_path")
-			if sk_entry and cp_entry and sk_entry not in candidates_by_sk:
-				candidates_by_sk.setdefault(sk_entry, []).append(cp_entry)
-
-	# Inspect archive keys and relative paths before modifying anything on disk
-	archive_keys: list[str] = []
-	seen_archive_keys: set[str] = set()
-	archive_rels_by_sk: dict[str, list[str]] = {}
-	with zipfile.ZipFile(backup_file, "r") as zf:
-		for info in zf.infolist():
-			name = info.filename
-			if not name or name.endswith("/"):
-				continue
-			n = name.replace("\\", "/")
-			if n.startswith("_backupseeker/"):
-				continue
-			parts = n.split("/", 1)
-			if len(parts) < 2:
-				continue
-			sk, rest = parts[0], parts[1]
-			if not is_safe_zip_member_rest(rest):
-				continue
-			if sk not in seen_archive_keys:
-				seen_archive_keys.add(sk)
-				archive_keys.append(sk)
-			archive_rels_by_sk.setdefault(sk, []).append(rest)
-
-	# Cross-repacker migration candidates must NOT include keys already present in the archive,
-	# because keys present in the same archive are distinct components (e.g. saves vs achievements).
-	migration_candidates: list[str] = [
-		contracted
-		for logical_key, contracted in locs
-		if zip_sanitized_key(logical_key, plugin) not in seen_archive_keys
-	]
-
-	is_manual_single_root = (
-		not (profile.plugin_id or "").strip()
-		and len(locs) == 1
-		and not PathUtils.has_wildcard(locs[0][1])
-	)
-
-	# Resolve each archive key to an existing destination directory on disk.
-	# Never create folders for every possible repacker/candidate path.
-	resolved_dest_by_sk: dict[str, Path] = {}
-	steam_id_transform_by_sk: dict[str, tuple[str | None, str | None]] = {}
-	for sk in archive_keys:
-		dest = _pick_existing_dir(candidates_by_sk.get(sk, []))
-		if dest is None:
-			# Cross-repacker migration: target whichever save folder actually exists for this game.
-			dest = _pick_existing_dir(migration_candidates)
-		if dest is None:
-			if is_manual_single_root:
-				dest = PathUtils.expand(locs[0][1])
-			else:
-				game_label = profile.resolved_name(plugin)
-				raise FileNotFoundError(
-					f"No existing save data folder was found for {game_label}. "
-					"Please launch the game and create a save (or reach the first auto-save) "
-					"so its save folder is generated, then try restoring again."
-				)
-		resolved_dest_by_sk[sk] = dest
-		steam_id_transform_by_sk[sk] = _compute_wrapper_dir_transform(
-			dest,
-			archive_rels_by_sk.get(sk, []),
+	# Inspect archive contents BEFORE touching anything on disk (fail fast, never wipe on error).
+	oversized_members = _find_oversized_archive_members(backup_file)
+	if oversized_members:
+		first_name, first_size = oversized_members[0]
+		raise RuntimeError(
+			f"Refusing to extract oversized entry ({first_size} bytes): {first_name!r}"
 		)
+
+	# Resolve each archive component to an existing destination directory on disk.
+	# Never create folders for every possible repacker/candidate path.
+	try:
+		plan = _restore_plan_for_profile(profile, plugin, backup_file, raw)
+	except _contract.RestoreTargetError:
+		game_label = profile.resolved_name(plugin)
+		raise FileNotFoundError(
+			f"No existing save data folder was found for {game_label}. "
+			"Please launch the game and create a save (or reach the first auto-save) "
+			"so its save folder is generated, then try restoring again."
+		) from None
+	plan_by_sk = {p.sanitized_key: p for p in plan}
 
 	bmf = _archive_ns.constants.BUNDLE_FORMAT_VERSION
 	ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -1660,7 +1618,8 @@ def run_restore(
 
 	# Only prepare (and optionally clear) the actual resolved destination directories.
 	prepared_dests: set[str] = set()
-	for dest in resolved_dest_by_sk.values():
+	for target in plan:
+		dest = target.dest_root
 		dest_key = str(dest)
 		if dest_key in prepared_dests:
 			continue
@@ -1687,20 +1646,13 @@ def run_restore(
 			if not is_safe_zip_member_rest(rest):
 				logging.warning("Skipping unsafe archive path in %s: %s", backup_file, name)
 				continue
-			dest_root = resolved_dest_by_sk.get(sk)
-			if dest_root is None:
+			target = plan_by_sk.get(sk)
+			if target is None:
 				continue
-			if info.file_size > MAX_RESTORE_ENTRY_UNCOMPRESSED_BYTES:
-				raise RuntimeError(
-					f"Refusing to extract oversized entry ({info.file_size} bytes): {name!r}"
-				)
-			strip_prefix, add_prefix = steam_id_transform_by_sk.get(sk, (None, None))
-			target_rest = rest
-			if strip_prefix and target_rest.startswith(f"{strip_prefix}/"):
-				target_rest = target_rest[len(strip_prefix) + 1 :]
-			if add_prefix:
-				target_rest = f"{add_prefix}/{target_rest}"
-			out_path = dest_root / target_rest.replace("/", os.sep)
+			out_path = target.target_path(rest)
+			if not _contract.is_within_root(target.dest_root, out_path):
+				logging.warning("Skipping path escaping destination root in %s: %s", backup_file, name)
+				continue
 			out_path.parent.mkdir(parents=True, exist_ok=True)
 			with zf.open(info) as src, open(out_path, "wb") as dst:
 				shutil.copyfileobj(src, dst)

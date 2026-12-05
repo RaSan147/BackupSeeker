@@ -39,7 +39,6 @@ class SpidermanMilesMoralesPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/Marvel's Spider-Man Miles Morales",
-					"%ONEDRIVE%/Documents/Marvel's Spider-Man Miles Morales",
 				],
 			},
 		]

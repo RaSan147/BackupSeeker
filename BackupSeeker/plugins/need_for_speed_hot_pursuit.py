@@ -46,8 +46,6 @@ class NeedForSpeedHotPursuitPlugin(GamePlugin):
 				"paths": [
 					"%USERPROFILE%/Documents/Criterion Games/Need for Speed(TM) Hot Pursuit",
 					"%USERPROFILE%/Documents/Criterion Games/Need for Speed(TM) Hot Pursuit Remastered",
-					"%ONEDRIVE%/Documents/Criterion Games/Need for Speed(TM) Hot Pursuit",
-					"%ONEDRIVE%/Documents/Criterion Games/Need for Speed(TM) Hot Pursuit Remastered",
 				],
 			},
 		]

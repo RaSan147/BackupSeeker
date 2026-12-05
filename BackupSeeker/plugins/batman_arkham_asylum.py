@@ -39,9 +39,9 @@ class BatmanArkhamAsylumPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/Square Enix/Batman Arkham Asylum GOTY/SaveData",
-					"%USERPROFILE%/Documents/Square Enix/Batman Arkham Asylum GOTY",
 					"%USERPROFILE%/Documents/Square Enix/Batman Arkham Asylum/SaveData",
 				],
+				"paths_priority": True,
 			},
 			{
 				"id": "documents_wb_games",
@@ -49,7 +49,6 @@ class BatmanArkhamAsylumPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/WB Games/Batman Arkham Asylum GOTY/SaveData",
-					"%USERPROFILE%/Documents/WB Games/Batman Arkham Asylum GOTY",
 				],
 			},
 		]

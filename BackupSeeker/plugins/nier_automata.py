@@ -39,7 +39,6 @@ class NierAutomataPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/My Games/NieR_Automata",
-					"%ONEDRIVE%/Documents/My Games/NieR_Automata",
 				],
 			},
 		]

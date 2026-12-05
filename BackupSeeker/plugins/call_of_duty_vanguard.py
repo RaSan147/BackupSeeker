@@ -33,8 +33,6 @@ class CallOfDutyVanguardPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/Call of Duty Vanguard/players",
-					"%USERPROFILE%/Documents/Call of Duty Vanguard",
-					"%ONEDRIVE%/Documents/Call of Duty Vanguard/players",
 				],
 			},
 		]

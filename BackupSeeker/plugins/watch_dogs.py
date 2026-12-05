@@ -40,7 +40,6 @@ class WatchDogsPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/My Games/Watch_Dogs",
-					"%ONEDRIVE%/Documents/My Games/Watch_Dogs",
 				],
 			},
 			{

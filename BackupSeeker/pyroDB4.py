@@ -5172,7 +5172,6 @@ _PickleTColumn = _PyroTColumn
 # "__mp_main__": spawn-start children (Windows) re-import this file under that name and
 # must find the subprocess workers defined below; only "__main__" runs the suite.
 if __name__ in ("__main__", "__mp_main__"):
-	import string
 	import os
 	import time
 	import random

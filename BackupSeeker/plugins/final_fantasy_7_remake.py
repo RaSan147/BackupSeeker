@@ -39,7 +39,6 @@ class FinalFantasy7RemakePlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/My Games/FINAL FANTASY VII REMAKE/Saved/SaveGames",
-					"%ONEDRIVE%/Documents/My Games/FINAL FANTASY VII REMAKE/Saved/SaveGames",
 				],
 			},
 		]

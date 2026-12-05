@@ -39,7 +39,6 @@ class GhostOfTsushimaPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%USERPROFILE%/Documents/Ghost of Tsushima DIRECTOR'S CUT",
-					"%ONEDRIVE%/Documents/Ghost of Tsushima DIRECTOR'S CUT",
 				],
 			},
 		]

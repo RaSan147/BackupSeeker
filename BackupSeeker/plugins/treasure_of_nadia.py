@@ -39,9 +39,9 @@ class TreasureOfNadiaPlugin(GamePlugin):
 				"kind": SAVE_KIND_DIRECTORY,
 				"paths": [
 					"%LOCALAPPDATA%/User Data/Default/Storage/ext",
-					"%LOCALAPPDATA%/User Data",
 					"%LOCALAPPDATA%/Treasure of Nadia",
 				],
+				"paths_priority": True,
 			},
 		]
 

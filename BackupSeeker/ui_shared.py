@@ -167,6 +167,8 @@ def format_restore_confirmation_text(details: dict, backup_filename: str) -> str
 	n_roots = len(roots)
 	snap_n = sum(1 for r in roots if r.get("has_existing_files"))
 	clear = bool(details.get("clear_before_unpack"))
+	unresolved = str(details.get("unresolved_component") or "").strip()
+	targets_resolved = bool(details.get("targets_resolved"))
 
 	if clear:
 		mode_line = "Full replace - save folders are cleared, then the backup is extracted."
@@ -176,9 +178,12 @@ def format_restore_confirmation_text(details: dict, backup_filename: str) -> str
 	policy = "plugin" if details.get("policy_from_plugin") else "profile default"
 
 	if details.get("any_safety_zip"):
-		safety_line = f"Safety ZIPs: {snap_n} of {n_roots} location(s) → {details['safety_folder_display']}"
+		safety_line = (
+			f"Safety checkpoint: taken before restoring {snap_n} of {n_roots} location(s) "
+			f"→ {details['safety_folder_display']}"
+		)
 	else:
-		safety_line = "Safety ZIPs: none (no existing saves to snapshot)."
+		safety_line = "Safety checkpoint: none (no existing saves to snapshot)."
 
 	def _short_path(p: str, max_len: int = 72) -> str:
 		t = str(p).strip()
@@ -193,6 +198,15 @@ def format_restore_confirmation_text(details: dict, backup_filename: str) -> str
 		safety_line,
 	]
 
+	if unresolved:
+		lines.append("")
+		lines.append(
+			f"⚠ No existing save folder found for [{unresolved}]. Launch the game and create a save "
+			"(or reach the first auto-save), then restore again."
+		)
+		lines.extend(["", "Continue with restore?"])
+		return "\n".join(lines)
+
 	if n_roots <= 3:
 		for r in roots:
 			ep = _short_path(r["expanded_path"])
@@ -200,7 +214,13 @@ def format_restore_confirmation_text(details: dict, backup_filename: str) -> str
 				tag = "snapshot, then " + ("clear & extract" if clear else "unpack")
 			else:
 				tag = "empty - no snapshot"
-			lines.append(f"• [{r['logical_key']}] {tag}: {ep}")
+			layout = " (layout adapted)" if r.get("layout_remapped") else ""
+			lines.append(f"• [{r['logical_key']}] {tag}{layout}: {ep}")
+	elif targets_resolved:
+		lines.append(
+			f"Targets: {n_roots} existing save location(s) that this backup applies to "
+			"(other configured repacker folders are left untouched)."
+		)
 	else:
 		lines.append(f"{n_roots} save locations (paths are those configured for this profile).")
 
@@ -220,7 +240,7 @@ def confirm_restore(
 	from .archive.metadata import read_archive_metadata
 	from .core import restore_confirmation_details
 
-	details = restore_confirmation_details(profile, plugin, config)
+	details = restore_confirmation_details(profile, plugin, config, backup_file)
 	msg = format_restore_confirmation_text(details, backup_file.name)
 	meta = read_archive_metadata(backup_file)
 	if meta is not None and meta.has_registry_export:

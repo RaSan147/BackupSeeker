@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def _install_minimal_backupseeker_stubs() -> None:
-	"""Allow ``from BackupSeeker.plugins.base import GamePlugin, RestoreInputSpec`` inside embedded plugin files."""
+	"""Register the stub ``BackupSeeker`` modules so embedded plugin files can import them."""
 
 	import re as _re
 
@@ -22,14 +22,26 @@ def _install_minimal_backupseeker_stubs() -> None:
 	def _zip_sanitized_key(logical_key: str, plugin=None) -> str:  # noqa: ANN001
 		return _sanitize_location_key(logical_key)
 
+	def _select_entry_paths(entry):  # noqa: ANN001
+		"""Mirror of ``save_sources.select_entry_paths`` for the embedded runtime."""
+		paths = [str(p).strip() for p in (entry.get("paths") or []) if str(p).strip()]
+		if entry.get("paths_priority") and len(paths) > 1:
+			for candidate in paths:
+				try:
+					x = PathUtils.expand(candidate)
+					if x.exists() and x.is_dir():
+						return [candidate]
+				except Exception:
+					continue
+		return paths
+
 	def _flatten_loc(sources):  # noqa: ANN001
 		out = []
 		for e in sources:
 			if e.get("kind") != "directory":
 				continue
 			eid = str(e.get("id") or "").strip() or "path_0"
-			for p in e.get("paths") or []:
-				ps = str(p).strip()
+			for ps in _select_entry_paths(e):
 				if ps:
 					out.append((eid, ps))
 		return out
@@ -47,6 +59,17 @@ def _install_minimal_backupseeker_stubs() -> None:
 
 	SAVE_KIND_DIRECTORY = "directory"
 	PROMPT_WHEN_NO_CANDIDATE = "no_candidate_exists"
+
+	def _contracted_dir_exists(contracted):  # noqa: ANN001
+		"""True when a contracted path expands to an existing directory."""
+		try:
+			p = PathUtils.expand(contracted)
+		except Exception:
+			return False
+		try:
+			return p.exists() and p.is_dir()
+		except OSError:
+			return False
 
 	core = types.ModuleType("BackupSeeker.core")
 
@@ -142,6 +165,10 @@ def _install_minimal_backupseeker_stubs() -> None:
 			self.candidacy_any_of_ids = tuple(candidacy_any_of_ids or ())
 
 	class GamePlugin:
+		# Declared so abstract plugin code (and type checkers) see the schema every
+		# embedded plugin supplies; subclasses override this with their ``save_sources``.
+		save_sources: list[dict] = []
+
 		@property
 		def save_locations(self):  # noqa: ANN001
 			return _flatten_loc(self.save_sources)
@@ -184,6 +211,7 @@ def _install_minimal_backupseeker_stubs() -> None:
 			return False
 
 		def restore_input_specs(self):  # noqa: ANN001
+			"""Restore-input specs from ``save_sources`` prompts that have no existing candidate."""
 			specs = []
 			for entry in self.save_sources:
 				if entry.get("kind") != SAVE_KIND_DIRECTORY:
@@ -194,31 +222,19 @@ def _install_minimal_backupseeker_stubs() -> None:
 				if str(pr.get("when") or "").strip() != PROMPT_WHEN_NO_CANDIDATE:
 					continue
 				paths = [str(x).strip() for x in (entry.get("paths") or []) if str(x).strip()]
-				ok = False
-				for p in paths:
-					try:
-						x = PathUtils.expand(p)
-						if x.exists() and x.is_dir():
-							ok = True
-							break
-					except Exception:
-						pass
-				if ok:
+				if any(_contracted_dir_exists(p) for p in paths):
 					continue
 				ik = str(pr.get("input_key") or "").strip()
 				msg = str(pr.get("message") or "").strip()
 				if not ik or not msg:
 					continue
-				kind = str(pr.get("input_kind") or "existing_directory")
-				ex = str(pr.get("example") or "").strip()
-				lb = str(pr.get("label") or "").strip()
 				specs.append(
 					RestoreInputSpec(
 						key=ik,
 						prompt=msg,
-						kind=kind,
-						example=ex,
-						label=lb,
+						kind=str(pr.get("input_kind") or "existing_directory"),
+						example=str(pr.get("example") or "").strip(),
+						label=str(pr.get("label") or "").strip(),
 						validations=(),
 						candidacy=PROMPT_WHEN_NO_CANDIDATE,
 						candidacy_any_of_ids=(),
@@ -227,35 +243,7 @@ def _install_minimal_backupseeker_stubs() -> None:
 			return specs
 
 		def restore_input_specs_for_review(self):  # noqa: ANN001
-			specs = []
-			for entry in self.save_sources:
-				if entry.get("kind") != SAVE_KIND_DIRECTORY:
-					continue
-				pr = entry.get("prompt")
-				if not isinstance(pr, dict):
-					continue
-				if str(pr.get("when") or "").strip() != PROMPT_WHEN_NO_CANDIDATE:
-					continue
-				ik = str(pr.get("input_key") or "").strip()
-				msg = str(pr.get("message") or "").strip()
-				if not ik or not msg:
-					continue
-				kind = str(pr.get("input_kind") or "existing_directory")
-				ex = str(pr.get("example") or "").strip()
-				lb = str(pr.get("label") or "").strip()
-				specs.append(
-					RestoreInputSpec(
-						key=ik,
-						prompt=msg,
-						kind=kind,
-						example=ex,
-						label=lb,
-						validations=(),
-						candidacy=PROMPT_WHEN_NO_CANDIDATE,
-						candidacy_any_of_ids=(),
-					)
-				)
-			return specs
+			return self.restore_input_specs()
 
 		def profile_restore_input_values(self, profile):  # noqa: ANN001
 			return {}
@@ -270,6 +258,7 @@ def _install_minimal_backupseeker_stubs() -> None:
 			return None
 
 		def portable_restore(self, ctx) -> None:  # noqa: ANN001
+			"""Default portable flow: optional stdin inputs, then the bundle-driven copy."""
 			specs = self.restore_input_specs()
 			inputs = ctx.collect_restore_inputs(self) if specs else {}
 			overrides = self.bundle_root_overrides_from_restore_inputs(inputs) if specs else None
@@ -283,12 +272,41 @@ def _install_minimal_backupseeker_stubs() -> None:
 	pkg.__path__ = []  # type: ignore[attr-defined]
 	plugins_pkg.__path__ = []  # type: ignore[attr-defined]
 
+	# Embedded plugins import the declarative schema module, so the stub tree must provide it
+	# (otherwise every mechanical plugin fails to load and restore silently degrades to JSON).
+	save_sources_mod = types.ModuleType("BackupSeeker.plugins.save_sources")
+	save_sources_mod.SAVE_KIND_DIRECTORY = SAVE_KIND_DIRECTORY
+	save_sources_mod.SAVE_KIND_REGISTRY_WINDOWS = "registry_windows"
+	save_sources_mod.PROMPT_WHEN_NO_CANDIDATE = PROMPT_WHEN_NO_CANDIDATE
+	save_sources_mod.CANDIDACY_NO_CANDIDATE_THIS_OR_IDS = "no_candidate_this_or_ids"
+	save_sources_mod.CANDIDACY_ALWAYS = "always"
+	save_sources_mod.flatten_locations_from_sources = _flatten_loc
+	save_sources_mod.flatten_paths_from_sources = lambda sources: [p for _, p in _flatten_loc(sources)]
+	save_sources_mod.registry_pairs_from_sources = _reg_pairs
+	save_sources_mod.select_entry_paths = _select_entry_paths
+	save_sources_mod.sources_from_plugin_dict = lambda data: list(data.get("save_sources") or [])
+	save_sources_mod._normalize_source_entry = lambda entry: dict(entry)
+
+	prompt_validation_mod = types.ModuleType("BackupSeeker.plugins.prompt_validation")
+
+	def _normalize_validations(raw):  # noqa: ANN001
+		if raw is None:
+			return ()
+		if isinstance(raw, str):
+			return tuple(v.strip().lower() for v in raw.split(",") if v.strip())
+		return tuple(str(v).strip().lower() for v in raw if str(v).strip())
+
+	prompt_validation_mod.normalize_validations = _normalize_validations
+
 	sys.modules.setdefault("BackupSeeker", pkg)
 	sys.modules.setdefault("BackupSeeker.core", core)
 	sys.modules.setdefault("BackupSeeker.plugins", plugins_pkg)
 	sys.modules.setdefault("BackupSeeker.plugins.base", base_mod)
+	sys.modules.setdefault("BackupSeeker.plugins.save_sources", save_sources_mod)
+	sys.modules.setdefault("BackupSeeker.plugins.prompt_validation", prompt_validation_mod)
 	base_mod.GamePlugin = GamePlugin
 	base_mod.RestoreInputSpec = RestoreInputSpec
+	return base_mod
 
 
 def _find_plugin_py(embed_dir: Path) -> Path | None:
@@ -297,8 +315,9 @@ def _find_plugin_py(embed_dir: Path) -> Path | None:
 	return None
 
 
-def _load_plugin_module(embed_dir: Path, py_file: Path) -> object:
-	_install_minimal_backupseeker_stubs()
+def _load_plugin_module(embed_dir: Path, py_file: Path) -> types.ModuleType:
+	"""Load an embedded plugin ``.py`` against the already-installed stub ``BackupSeeker`` tree."""
+
 	name = "BackupSeeker.plugins." + py_file.stem
 	spec = importlib.util.spec_from_file_location(name, py_file)
 	if spec is None or spec.loader is None:
@@ -331,6 +350,10 @@ def main() -> int:
 
 	plugin_py = _find_plugin_py(embed_dir)
 	if kind == "mechanical_python" and plugin_py is not None:
+		_install_minimal_backupseeker_stubs()
+		# Imported normally: the stub tree is in sys.modules, exactly like the real package.
+		from BackupSeeker.plugins.base import GamePlugin
+
 		try:
 			mod = _load_plugin_module(embed_dir, plugin_py)
 		except Exception as ex:
@@ -339,20 +362,13 @@ def main() -> int:
 			print("Done.")
 			return 0
 
-		get_plugins = getattr(mod, "get_plugins", None)
-		if not callable(get_plugins):
-			print("Embedded module has no get_plugins(); using default restore.", file=sys.stderr)
-			run_json_only_restore(bundle, backup_root, embed_dir)
-			print("Done.")
-			return 0
-
-		try:
-			plugins = get_plugins()
-		except Exception as ex:
-			print(f"Warning: get_plugins() failed ({ex}); using JSON snapshot restore.", file=sys.stderr)
-			run_json_only_restore(bundle, backup_root, embed_dir)
-			print("Done.")
-			return 0
+		# Embedded plugin modules follow the repo convention: ``EXPORT = [PluginClass, ...]``.
+		# Only a plugin overriding ``portable_restore`` adds anything over the bundle snapshot.
+		plugins = [
+			cls()
+			for cls in mod.EXPORT
+			if cls.portable_restore is not GamePlugin.portable_restore
+		]
 
 		if not plugins:
 			run_json_only_restore(bundle, backup_root, embed_dir)
